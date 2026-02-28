@@ -34,27 +34,56 @@ with mp_hands.Hands(min_detection_confidence=0.5,
             y2 = h
             keys.append((x1, y1, x2, y2))
 
-        active_key = -1
+        active_keys = []
 
         if results.multi_hand_landmarks:
             hand_landmarks = results.multi_hand_landmarks[0]
 
+            finger_locations = []
+
+            # Get pinky fingertip (landmark 20)
+            finger_tip = hand_landmarks.landmark[20]
+            finger_x = int(finger_tip.x * w)
+            finger_y = int(finger_tip.y * h)
+            finger_locations.append((finger_x, finger_y))
+
+            # Get ring fingertip (landmark 16)
+            finger_tip = hand_landmarks.landmark[16]
+            finger_x = int(finger_tip.x * w)
+            finger_y = int(finger_tip.y * h)
+            finger_locations.append((finger_x, finger_y))
+
+            # Get middle fingertip (landmark 12)
+            finger_tip = hand_landmarks.landmark[12]
+            finger_x = int(finger_tip.x * w)
+            finger_y = int(finger_tip.y * h)
+            finger_locations.append((finger_x, finger_y))
+
             # Get index fingertip (landmark 8)
-            index_tip = hand_landmarks.landmark[8]
-            finger_x = int(index_tip.x * w)
-            finger_y = int(index_tip.y * h)
+            finger_tip = hand_landmarks.landmark[8]
+            finger_x = int(finger_tip.x * w)
+            finger_y = int(finger_tip.y * h)
+            finger_locations.append((finger_x, finger_y))
+
+            # Get thumb fingertip (landmark 4)
+            finger_tip = hand_landmarks.landmark[4]
+            finger_x = int(finger_tip.x * w)
+            finger_y = int(finger_tip.y * h)
+            finger_locations.append((finger_x, finger_y))
 
             # Draw fingertip
-            cv2.circle(image, (finger_x, finger_y), 10, (0, 255, 0), -1)
+            for (finger_x, finger_y) in finger_locations:
+                cv2.circle(image, (finger_x, finger_y), 10, (0, 255, 0), -1)
 
             # Check if fingertip is inside any key
             for i, (x1, y1, x2, y2) in enumerate(keys):
-                if x1 < finger_x < x2 and y1 < finger_y < y2:
-                    active_key = i
+                for (finger_x, finger_y) in finger_locations:
+                    if x1 < finger_x < x2 and y1 < finger_y < y2:
+                        active_keys.append(i)
 
         # Draw piano keys
         for i, (x1, y1, x2, y2) in enumerate(keys):
-            if i == active_key:
+            if i in active_keys:
                 color = (0, 255, 0)  # Green when pressed
             else:
                 color = (255, 255, 255)  # White default
