@@ -1,163 +1,172 @@
 import cv2
 import mediapipe as mp
-import musicalbeeps
+import fluidsynth
+import os
+import sys
 
 
-# 🎵 Initialize musicalbeeps player
-player = musicalbeeps.Player(volume=0.3, mute_output=False)
+# --- CONFIGURATION ---
+# SoundFont should be in the same folder as this script
+SF2_FILE = "FluidR3_GM.sf2"
 
-old_positions = None
-threshold = 0.1
+old_positions = {
+    "Left": None,
+    "Right": None
+}
 
-# Map 30 visual keys → notes
-notes = [
-    "C4","D4","E4","F4","G4","A4","B4",
-    "C5","D5","E5","F5","G5","A5","B5",
-    "C6","D6","E6","F6","G6","A6","B6",
-    "C7","D7","E7","F7","G7","A7","B7",
-    "C8","D8"
-]
+threshold = 0.065
 
-def detect_press(old_position, new_position, threshold):
+def setup_synth():
+    try:
+        # On Mac, FluidSynth is usually in the system path after 'brew install'
+        fs = fluidsynth.Synth()
+        
+        # 'coreaudio' is the native high-performance driver for macOS
+        fs.start(driver='coreaudio') 
+        
+        # Get path to SoundFont relative to script
+        sf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), SF2_FILE)
+        
+        if not os.path.exists(sf_path):
+            print(f"⚠️ SoundFont not found at {sf_path}. Searching common locations...")
+            # Common Homebrew location for default SoundFonts if you have them
+            alt_path = "/usr/local/share/soundfonts/default.sf2"
+            sf_path = alt_path if os.path.exists(alt_path) else sf_path
 
-    moved = []
-    if old_position is None:
-        return [False] * len(new_position)  # No movement if we have no previous data
-    for o, n in zip(old_position, new_position):
-        if abs(o - n) > threshold:
-            moved.append(True)
-        else:
-            moved.append(False)
-    return moved
-            
 
+        sfid = fs.sfload(sf_path)
+        fs.program_select(0, sfid, 0, 0) 
+        return fs
+    except Exception as e:
+        print(f"\n[SYNTH ERROR] {e}")
+        print("Make sure you ran 'brew install fluidsynth' in Terminal.")
+        sys.exit(1)
+
+
+# --- INITIALIZATION ---
+fs = setup_synth()
 mp_drawing = mp.solutions.drawing_utils
 mp_hands = mp.solutions.hands
 
 
+# MIDI mapping (Middle C = 60)
+midi_notes = [
+    60, 62, 64, 65, 67, 69, 71,  
+    72, 74, 76, 77, 79, 81, 83,  
+    84, 86, 88, 89, 91, 93, 95,  
+    96, 98, 100, 101, 103, 105, 107, 108, 110
+]
+
+NOTE_NAMES = [
+    "C","D","E","F","G","A","B",
+]
+
 cap = cv2.VideoCapture(0)
-
-
 previous_active_keys = set()
 
 
-with mp_hands.Hands(min_detection_confidence=0.7,
-                    min_tracking_confidence=0.5,
-                    max_num_hands=4) as hands:
+with mp_hands.Hands(min_detection_confidence=0.7, 
+                    min_tracking_confidence=0.5, 
+                    max_num_hands=2) as hands:
 
-
-    while True:
+    while cap.isOpened():
         ret, frame = cap.read()
-        if not ret:
-            break
-
+        if not ret: break
 
         frame = cv2.flip(frame, 1)
+        h, w, _ = frame.shape
         image_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         results = hands.process(image_rgb)
 
-
-        image = frame.copy()
-        h, w, _ = image.shape
-
-
         num_keys = 30
         key_width = w // num_keys
-        key_height = 150
-        keys = []
-
-
-        for i in range(num_keys):
-            x1 = i * key_width
-            y1 = h - key_height
-            x2 = x1 + key_width
-            y2 = h
-            keys.append((x1, y1, x2, y2))
-
-
+        key_height = 250
+        vertical_offset = int(h * 0.15)
+        keys = [(i * key_width, h - key_height - vertical_offset, (i + 1) * key_width, h - vertical_offset) for i in range(num_keys)]
         active_keys = set()
-
-
+        all_fingertips = []
+        tip_ids = [4, 8, 12, 16, 20]  # Thumb, Index, Middle, Ring, Pinky tips
+        pressed_fingers = []
+        
         if results.multi_hand_landmarks:
-            for hand_landmarks in results.multi_hand_landmarks:
+            for hand_landmarks, handedness in zip(results.multi_hand_landmarks, results.multi_handedness):
 
+                hand_label = handedness.classification[0].label
 
-                mp_drawing.draw_landmarks(
-                    image, hand_landmarks, mp_hands.HAND_CONNECTIONS
-                )
+                # --- Get new fingertip Y positions ---
+                new_positions = [hand_landmarks.landmark[i].y for i in tip_ids]
 
+                # --- Detect downward movement ---
+                if old_positions[hand_label] is not None:
+                    for i, (o, n) in enumerate(zip(old_positions[hand_label], new_positions)):
+                        if (n - o) > threshold:  # downward movement only
+                            pressed_fingers.append(tip_ids[i])
 
-                finger_indices = [4, 8, 12, 16, 20]
+                # Update stored positions
+                old_positions[hand_label] = new_positions.copy()
 
-                new_positions = [hand_landmarks.landmark[i].y for i in finger_indices]
-                movements = detect_press(old_positions, new_positions, threshold)
-
-                for i, moved in enumerate(movements):
-                    if moved:
-                        print(f"Finger {finger_indices[i]} moved!")
-
-                 # Update old_positions for next frame
-                old_positions = new_positions.copy()
-
-                for idx in finger_indices:
+                # --- Collect fingertip positions + detect key hits ---
+                for idx in tip_ids:
                     finger_tip = hand_landmarks.landmark[idx]
-                    finger_x = int(finger_tip.x * w)
-                    finger_y = int(finger_tip.y * h)
+                    fx = int(finger_tip.x * w)
+                    fy = int(finger_tip.y * h)
 
-                    cv2.circle(image, (finger_x, finger_y), 10, (0, 255, 0), -1)
-
+                    all_fingertips.append((fx, fy))
 
                     for i, (x1, y1, x2, y2) in enumerate(keys):
-                        if x1 < finger_x < x2 and y1 < finger_y < y2:
+                        if x1 < fx < x2 and y1 < fy < y2:
                             active_keys.add(i)
+                
+                
+                #for idx in pressed_fingers:
+                    #finger_tip = hand_landmarks.landmark[idx]
+                    #fx = int(finger_tip.x * w)
+                    #fy = int(finger_tip.y * h)
+                    #for i, (x1, y1, x2, y2) in enumerate(keys):
+                        #if x1 < fx < x2 and y1 < fy < y2:
+                            #active_keys.add(i)
+
+            # Draw piano
+            for i in range(num_keys):
+                x1 = i * key_width
+                y1 = h - key_height - vertical_offset
+                y2 = h - vertical_offset
+                color = (0, 255, 0) if i in active_keys else (255, 255, 255)
+
+                cv2.rectangle(frame, (x1, y1), (x1 + key_width, y2), color, -1)
+                cv2.rectangle(frame, (x1, y1), (x1 + key_width, y2), (255, 0, 0), 1)
+
+                note_index = i % len(NOTE_NAMES) 
+                label = NOTE_NAMES[note_index] 
+                # Center the text 
+                text_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 2.2, 4)[0] 
+                tx = x1 + (key_width - text_size[0]) // 2 
+                cv2.putText(frame, label, (tx, h - vertical_offset - (key_height // 2) + 20), cv2.FONT_HERSHEY_SIMPLEX, 2.5, (0, 0, 0), 4)
+
+            # Draw fingertip circles (always on top)
+            for (fx, fy) in all_fingertips:
+                cv2.circle(frame, (fx, fy), 10, (0, 0, 255), -1)
+
+                # Audio Logic
+                for k in (active_keys - previous_active_keys):
+                    if k < len(midi_notes):
+                        fs.noteon(0, midi_notes[k], 100)
+                for k in (previous_active_keys - active_keys):
+                    if k < len(midi_notes):
+                        fs.noteoff(0, midi_notes[k])
+
+
+                previous_active_keys = active_keys.copy()
 
         else:
-            # No hand detected — reset old_positions if needed
-            old_positions = None
+            old_positions["Left"] = None  # Reset if no hands are detected
+            old_positions["Right"] = None
 
-        # 🎵 Play only newly pressed keys
-        new_keys = active_keys - previous_active_keys
-
-
-        for key in new_keys:
-            if key < len(notes):
-                player.play_note(notes[key], 0.5)
-
-
-        previous_active_keys = active_keys.copy()
-
-
-        # Draw piano keys
-        for i, (x1, y1, x2, y2) in enumerate(keys):
-            if i in active_keys:
-                color = (0, 255, 0)
-            else:
-                color = (255, 255, 255)
-
-
-            cv2.rectangle(image, (x1, y1), (x2, y2), color, -1)
-            cv2.rectangle(image, (x1, y1), (x2, y2), (0, 0, 0), 2)
-
-            # Draw letter in center
-            letter = notes[i][0]  # example
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            font_scale = 1.5
-            thickness = 2
-
-            # Calculate position to roughly center the text
-            text_size = cv2.getTextSize(letter, font, font_scale, thickness)[0]
-            text_x = x1 + (x2 - x1 - text_size[0]) // 2
-            text_y = y1 + (y2 - y1 + text_size[1]) // 2
-
-            cv2.putText(image, letter, (text_x, text_y), font, font_scale, (0, 0, 0), thickness)
-
-
-        cv2.imshow("Virtual Piano", image)
-
-
+        cv2.imshow("Virtual Piano - Mac Edition", frame)
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
 
 
 cap.release()
 cv2.destroyAllWindows()
+fs.delete()
